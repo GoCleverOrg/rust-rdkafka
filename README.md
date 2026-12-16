@@ -1,12 +1,16 @@
 > **GoCleverOrg fork.** Branch `gc/rdkafka-sys-4.11.0+2.16.0-5512` is the upstream
-> `rdkafka-sys v4.11.0+2.16.0` release commit with one change: the `librdkafka`
+> `rdkafka-sys v4.11.0+2.16.0` release commit with two changes. First, the `librdkafka`
 > submodule points at [GoCleverOrg/librdkafka](https://github.com/GoCleverOrg/librdkafka)
 > tag `v2.16.0-gc.1`, which is librdkafka v2.16.0 plus upstream fix
 > [confluentinc/librdkafka#5512](https://github.com/confluentinc/librdkafka/pull/5512)
 > (coordinator rediscovery after broker decommission; issue
 > [#5511](https://github.com/confluentinc/librdkafka/issues/5511)). Without it a
 > transactional producer can hang in `send_offsets_to_transaction()` after a broker
-> restart. Drop this fork once a librdkafka release with #5512 reaches rdkafka-sys.
+> restart. Second, `build.rs` copies the librdkafka tree into `OUT_DIR` without its
+> `.git` (`copy_source.rs`, tested by `tests/copy_source.rs`). In a git checkout of
+> this crate the submodule's `.git` holds read-only pack files, and `cp -a` of them
+> fails on some mounts. Every other file keeps its mode. Nothing else changes. Drop
+> this fork once a librdkafka release with #5512 reaches rdkafka-sys.
 
 # rust-rdkafka
 

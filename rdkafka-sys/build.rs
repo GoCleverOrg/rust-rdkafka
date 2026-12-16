@@ -6,6 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
+#[cfg(not(feature = "cmake-build"))]
+mod copy_source;
+
 fn run_command_or_fail<P, S>(dir: &str, cmd: P, args: &[S])
 where
     P: AsRef<Path>,
@@ -191,7 +194,8 @@ fn build_librdkafka() {
         //
         // https://github.com/edenhill/mklove/issues/17
         println!("Cloning librdkafka");
-        run_command_or_fail(".", "cp", &["-a", "librdkafka/.", &out_dir]);
+        copy_source::copy_source(Path::new("librdkafka"), Path::new(&out_dir))
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     println!("Configuring librdkafka");
