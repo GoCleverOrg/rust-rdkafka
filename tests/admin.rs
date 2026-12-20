@@ -779,6 +779,35 @@ async fn test_configs() {
     assert_eq!(res, &[Ok(OwnedResourceSpecifier::Broker(utils::BROKER_ID))]);
 }
 
+/// Tests that describing the configuration of a topic that doesn't exist
+/// reports the broker's error for that topic, not an empty configuration.
+#[tokio::test]
+async fn test_describe_configs_unknown_topic() {
+    init_test_logger();
+
+    let kafka_context = KafkaContext::shared()
+        .await
+        .expect("could not create kafka context");
+    let admin_client = utils::admin::create_admin_client(&kafka_context.bootstrap_servers)
+        .await
+        .expect("could not create admin client");
+
+    let topic_name = rand_test_topic("test_describe_configs_unknown_topic");
+    let results = admin_client
+        .describe_configs(
+            &[ResourceSpecifier::Topic(&topic_name)],
+            &AdminOptions::new(),
+        )
+        .await
+        .expect("describe configs failed");
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].as_ref().err(),
+        Some(&RDKafkaErrorCode::UnknownTopicOrPartition),
+        "describe_configs hid the error for an unknown topic"
+    );
+}
+
 /// Tests whether each admin operation properly reports an error if the entire
 /// request fails. The original implementations failed to check this, resulting
 /// in confusing situations where a failed admin request would return Ok([]).
