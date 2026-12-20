@@ -64,7 +64,13 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
         // overrides; otherwise transactions hang because __transaction_state
         // can't reach its default replication factor of 3.
         .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
-        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1");
+        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+        // Lets ci.sh find the containers of its own run. Without the variable
+        // the value is empty, and testcontainers sets no label.
+        .with_label(
+            "rdkafka.test-run",
+            std::env::var("RDKAFKA_TEST_RUN").unwrap_or_default(),
+        );
 
     let kafka_node = kafka_container
         .start()
