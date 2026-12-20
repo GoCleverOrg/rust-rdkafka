@@ -1379,6 +1379,11 @@ impl Future for DescribeConfigsFuture {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let resource = unsafe { *resources.add(i) };
+            let err = unsafe { rdsys::rd_kafka_ConfigResource_error(resource) };
+            if err.is_error() {
+                out.push(Err(err.into()));
+                continue;
+            }
             let specifier = extract_config_specifier(resource)?;
             let mut entries_out = Vec::new();
             let mut n = 0;
