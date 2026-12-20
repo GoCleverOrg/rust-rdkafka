@@ -1511,7 +1511,12 @@ impl Future for AlterConfigsFuture {
         for i in 0..n {
             let resource = unsafe { *resources.add(i) };
             let specifier = extract_config_specifier(resource)?;
-            out.push(Ok(specifier));
+            let err = unsafe { rdsys::rd_kafka_ConfigResource_error(resource) };
+            if err.is_error() {
+                out.push(Err((specifier, err.into())));
+            } else {
+                out.push(Ok(specifier));
+            }
         }
         Poll::Ready(Ok(out))
     }
