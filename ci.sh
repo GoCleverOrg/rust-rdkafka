@@ -5,25 +5,72 @@
 # Windows itself is not covered. RDKAFKA_CI_KEEP_BROKER=1 leaves the example broker running.
 set -euo pipefail
 
-# The Kafka containers of the tests carry the label rdkafka.test-run=$RDKAFKA_TEST_RUN (tests/utils/containers.rs).
-# Removes those of this run, with their anonymous volumes, and no others.
-remove_test_containers() {
+# start_broker <name> <port> <apache/kafka tag>: a single-node Kafka, published on 127.0.0.1 only and advertised as
+# 127.0.0.1:<port>. Returns once the broker answers.
+start_broker() {
+  local name="$1" port="$2" tag="$3"
+  docker run -d --name "$name" -p "127.0.0.1:$port:$port" \
+    -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+    -e KAFKA_LISTENERS="PLAINTEXT://:$port,CONTROLLER://:9093" \
+    -e KAFKA_ADVERTISED_LISTENERS="PLAINTEXT://127.0.0.1:$port" \
+    -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+    -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+    -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+    -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+    -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+    -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+    "apache/kafka:$tag" >/dev/null || return 1
+  for _ in $(seq 60); do
+    docker exec "$name" /opt/kafka/bin/kafka-topics.sh --bootstrap-server "localhost:$port" --list >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  docker exec "$name" /opt/kafka/bin/kafka-topics.sh --bootstrap-server "localhost:$port" --list >/dev/null
+}
+# remove_broker <name>: removes the container and its anonymous volumes, if it exists. Succeeds if it is gone
+# afterwards, also when someone else removed it first.
+remove_broker() {
   local ids
-  if [ -z "${RDKAFKA_TEST_RUN:-}" ]; then echo "ci.sh: RDKAFKA_TEST_RUN is empty, no test container removed" >&2; return 1; fi
-  ids="$(docker ps -aq --filter "label=rdkafka.test-run=$RDKAFKA_TEST_RUN")" || return 1
-  [ -z "$ids" ] || xargs docker rm -f -v <<< "$ids" >/dev/null
+  docker rm -f -v "$1" >/dev/null 2>&1 || true
+  ids="$(docker ps -aq --filter "name=^$1\$")" || return 1
+  [ -z "$ids" ]
 }
 
-# `ci.sh --run-test <binary> [args]` is cargo's runner in the test step: each test binary starts a Kafka of its own and
-# leaves it running, so it is removed when the binary ends. Exits with the binary's code.
-if [ "${1:-}" = --run-test ]; then
-  shift
-  rc=0
-  "$@" || rc=$?
-  if ! remove_test_containers; then
-    echo "ci.sh: removing the test containers failed" >&2
+# run_test_cleanup: the EXIT trap of `ci.sh --run-test`: stops the test binary if it still runs and removes the test broker.
+run_test_cleanup() {
+  local rc=$?
+  trap - EXIT
+  [ -z "$test_pid" ] || kill "$test_pid" 2>/dev/null || true
+  if ! remove_broker "$test_broker"; then
+    echo "ci.sh: removing the test broker failed" >&2
     [ "$rc" != 0 ] || rc=1
   fi
+  exit "$rc"
+}
+
+# `ci.sh --run-test <binary> [args]` is cargo's runner in the test step: each test binary gets a broker of its own,
+# apache/kafka:$KAFKA_VERSION on 127.0.0.1:19193, named to the tests by RDKAFKA_TEST_BOOTSTRAP
+# (tests/utils/containers.rs) and removed when the binary ends, also when it fails or the runner gets HUP, INT or TERM.
+# Exits with the binary's code.
+if [ "${1:-}" = --run-test ]; then
+  shift
+  if [ -z "${RDKAFKA_TEST_RUN:-}" ] || [ -z "${KAFKA_VERSION:-}" ]; then
+    echo "ci.sh --run-test: RDKAFKA_TEST_RUN and KAFKA_VERSION must be set" >&2; exit 2
+  fi
+  test_broker="rdkafka-ci-test-$RDKAFKA_TEST_RUN"
+  test_pid=""
+  trap run_test_cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! start_broker "$test_broker" 19193 "$KAFKA_VERSION"; then
+    echo "ci.sh: the test broker apache/kafka:$KAFKA_VERSION did not start" >&2; exit 1
+  fi
+  # In the background, so that a signal to the runner ends the wait at once.
+  RDKAFKA_TEST_BOOTSTRAP=127.0.0.1:19193 "$@" < /dev/null &
+  test_pid=$!
+  rc=0
+  wait "$test_pid" || rc=$?
+  test_pid=""
   exit "$rc"
 fi
 
@@ -31,24 +78,19 @@ cd "$(dirname "$0")"
 RUST_VERSION="${RUST_VERSION:-1.89}"
 cargo_v() { cargo "+$RUST_VERSION" "$@"; }
 step() { printf '\n== %s\n' "$*"; }
-# testcontainers talks to DOCKER_HOST (default /var/run/docker.sock), not the docker CLI context: point it at the
-# current context's socket unless it is set.
-DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
-export DOCKER_HOST
-
 RDKAFKA_TEST_RUN="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
 export RDKAFKA_TEST_RUN
 lock_backup=""
 broker=""
 restore_lock() { cp "$lock_backup" Cargo.lock && rm -f "$lock_backup" && lock_backup=""; }
-broker_down() { [ "${RDKAFKA_CI_KEEP_BROKER:-}" = 1 ] || docker rm -f -v "$broker" >/dev/null 2>&1 || true; }
+broker_down() { [ "${RDKAFKA_CI_KEEP_BROKER:-}" = 1 ] || remove_broker "$broker"; }
 # Runs on every exit, also after a failure or Ctrl-C. A failed cleanup fails the run, but never replaces its exit code.
 cleanup() {
   local rc=$? failed=""
   trap - EXIT
   [ -z "$lock_backup" ] || restore_lock || failed="Cargo.lock"
-  [ -z "$broker" ] || broker_down
-  remove_test_containers || failed="$failed test containers"
+  [ -z "$broker" ] || broker_down || failed="$failed example broker"
+  remove_broker "rdkafka-ci-test-$RDKAFKA_TEST_RUN" || failed="$failed test broker"
   if [ -n "$failed" ]; then
     echo "ci.sh: cleanup failed: $failed" >&2
     [ "$rc" != 0 ] || rc=1
@@ -59,7 +101,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-step "test containers: label rdkafka.test-run=$RDKAFKA_TEST_RUN"
+step "test broker: rdkafka-ci-test-$RDKAFKA_TEST_RUN on 127.0.0.1:19193"
 
 rustup toolchain install --profile minimal -c rustfmt,clippy "$RUST_VERSION" >/dev/null
 rustup toolchain install --profile minimal nightly >/dev/null
@@ -95,30 +137,17 @@ cargo_v check --features libz,tokio,tracing
 restore_lock
 
 runner="target.'cfg(all())'.runner=['$PWD/ci.sh', '--run-test']"
-for kafka in 4.4 4.3 4.2 3.9; do
+# Full apache/kafka tags: ci.sh starts these images itself. --lib --tests leaves out the doctests: they need no broker,
+# run in parallel, and the lint step runs them, without the runner.
+for kafka in 4.4.0 4.3.2 4.2.2 3.9.2; do
   step "test KAFKA_VERSION=$kafka"
-  KAFKA_VERSION="$kafka" RUST_LOG=off RUST_BACKTRACE=1 cargo_v test --config "$runner" --features zstd
+  KAFKA_VERSION="$kafka" RUST_LOG=off RUST_BACKTRACE=1 cargo_v test --config "$runner" --features zstd --lib --tests
 done
 
 step runtime-examples
 broker=rdkafka-ci-kafka
-docker rm -f -v "$broker" >/dev/null 2>&1 || true
-docker run -d --name "$broker" -p 127.0.0.1:19192:19192 \
-  -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
-  -e KAFKA_LISTENERS=PLAINTEXT://:19192,CONTROLLER://:9093 \
-  -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:19192 \
-  -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
-  -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
-  -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
-  -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
-  -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
-  -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
-  apache/kafka:4.4.0 >/dev/null
-for _ in $(seq 60); do
-  docker exec "$broker" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19192 --list >/dev/null 2>&1 && break
-  sleep 2
-done
-docker exec "$broker" /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19192 --list >/dev/null
+remove_broker "$broker"
+start_broker "$broker" 19192 4.4.0
 cargo_v run --example runtime_smol --no-default-features --features cmake-build -- --brokers 127.0.0.1:19192 --topic smol
 cargo_v run --example runtime_async_std --no-default-features --features cmake-build -- --brokers 127.0.0.1:19192 --topic async-std
 
