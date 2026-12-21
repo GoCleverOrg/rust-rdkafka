@@ -318,20 +318,21 @@ Windows is not covered.
 - **check-minimal-versions**: makes sure the declared semver
   constraints actually resolve.
 - **test**: the integration suite, once for each `KAFKA_VERSION` of
-  4.4, 4.3, 4.2 and 3.9. Each run resolves to a specific
-  `apache/kafka:<tag>` via `resolve_kafka_image_tag` and runs
-  `cargo test --features zstd`. The `zstd` feature is on so the
-  compression round-trip test for zstd in `tests/future_producer.rs`
-  actually links the codec (rdkafka-sys passes `--disable-zstd` to
-  librdkafka by default). The versions run one after the other because each
-  spawns its own Docker containers. `ci.sh` labels them with
-  `rdkafka.test-run=<run>` and removes them, with their volumes, when their test
-  binary ends; if `ci.sh` is killed hard (`kill -9`), they stay and you have to
-  remove them yourself.
+  4.4.0, 4.3.2, 4.2.2 and 3.9.2, with `cargo test --features zstd --lib --tests`. The `zstd`
+  feature is on so the compression round-trip test for zstd in
+  `tests/future_producer.rs` actually links the codec (rdkafka-sys passes
+  `--disable-zstd` to librdkafka by default). The doctests need no broker and
+  run once, in the lint step. Here the tests don't start
+  their own containers: for each test binary, `ci.sh` starts
+  `apache/kafka:<KAFKA_VERSION>` published on 127.0.0.1:19193 only, names it to
+  the tests in `RDKAFKA_TEST_BOOTSTRAP`, and removes it, with its volumes, when
+  the binary ends. If `ci.sh` is killed hard (`kill -9`), the broker stays and
+  you have to remove it yourself. The fixed ports 19192 and 19193 mean that two
+  runs of `ci.sh` can't share a machine.
 - **runtime-examples**: smoke-tests `examples/runtime_smol.rs` and
   `examples/runtime_async_std.rs` against a pinned `apache/kafka:4.4.0`
-  container on 127.0.0.1:19192. The integration suite covers the tokio path via
-  testcontainers; this step catches breakage in the alternative runtimes
+  container on 127.0.0.1:19192. The integration suite covers the tokio path;
+  this step catches breakage in the alternative runtimes
   that `cargo build --all-targets` would miss. It uses one Kafka version only:
   it's a runtime-correctness check, not a broker-compatibility check.
 

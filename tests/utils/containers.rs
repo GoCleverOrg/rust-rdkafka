@@ -10,7 +10,8 @@ use tokio::sync::OnceCell;
 type KafkaImage = testcontainers_modules::testcontainers::core::ContainerRequest<Kafka>;
 
 pub struct KafkaContext {
-    kafka_node: ContainerAsync<Kafka>,
+    // None when RDKAFKA_TEST_BOOTSTRAP names a broker: whoever set it owns that broker.
+    _kafka_node: Option<ContainerAsync<Kafka>>,
     pub bootstrap_servers: String,
     pub version: String,
 }
@@ -31,28 +32,18 @@ impl KafkaContext {
             .context("Failed to initialize Kafka shared instance")
             .map(Arc::clone)
     }
-
-    pub async fn std_out(&self) -> anyhow::Result<String> {
-        let std_out_byte_vec = self
-            .kafka_node
-            .stdout_to_vec()
-            .await
-            .context("Failed to get stdout")?;
-        Ok(String::from_utf8(std_out_byte_vec)?)
-    }
-
-    pub async fn std_err(&self) -> anyhow::Result<String> {
-        let std_err_byte_vec = self
-            .kafka_node
-            .stderr_to_vec()
-            .await
-            .context("Failed to get stderr")?;
-        Ok(String::from_utf8(std_err_byte_vec)?)
-    }
 }
 
 async fn init() -> anyhow::Result<Arc<KafkaContext>> {
     let kafka_tag = resolve_kafka_image_tag();
+    // ci.sh starts the broker itself, published on 127.0.0.1 only, and names it here.
+    if let Ok(bootstrap_servers) = std::env::var("RDKAFKA_TEST_BOOTSTRAP") {
+        return Ok(Arc::new(KafkaContext {
+            _kafka_node: None,
+            bootstrap_servers,
+            version: kafka_tag,
+        }));
+    }
     let kafka_container: KafkaImage = Kafka::default()
         // Use the standard JVM image (apache/kafka) instead of the crate's
         // default apache/kafka-native (GraalVM) image. The JVM image matches
@@ -64,13 +55,7 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
         // overrides; otherwise transactions hang because __transaction_state
         // can't reach its default replication factor of 3.
         .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
-        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
-        // Lets ci.sh find the containers of its own run. Without the variable
-        // the value is empty, and testcontainers sets no label.
-        .with_label(
-            "rdkafka.test-run",
-            std::env::var("RDKAFKA_TEST_RUN").unwrap_or_default(),
-        );
+        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1");
 
     let kafka_node = kafka_container
         .start()
@@ -86,7 +71,7 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
         .await?;
 
     Ok::<Arc<KafkaContext>, anyhow::Error>(Arc::new(KafkaContext {
-        kafka_node,
+        _kafka_node: Some(kafka_node),
         bootstrap_servers: format!("{}:{}", kafka_host, kafka_port),
         version: kafka_tag,
     }))
