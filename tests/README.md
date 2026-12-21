@@ -305,31 +305,35 @@ failure you didn't introduce.
 
 ## CI
 
-`.github/workflows/ci.yml` runs five jobs:
+`./ci.sh` (repo root) is the CI: it runs these six steps locally, in order, and
+stops at the first failure. Everything is built on the machine that runs it;
+Windows is not covered.
 
+- **check --tests**: `cargo check --tests --locked`, first, so that a type error
+  or an out-of-date `Cargo.lock` fails before the longer steps.
 - **lint**: `cargo fmt --check`, `cargo clippy -- -Dwarnings`,
-  `cargo clippy --tests -- -Dwarnings`, `cargo test --doc`. Lint
-  failures break the build. Always run these locally before pushing.
-- **check**: cross-platform builds on macOS, Windows, and Ubuntu with
-  various feature combinations. No tests, just `cargo build` and
-  `cargo test` in `rdkafka-sys` (its tests don't need a broker).
+  `cargo clippy --tests -- -Dwarnings`, `cargo test --doc`.
+- **check**: `cargo build --all-targets` with five feature combinations, and
+  `cargo test` in `rdkafka-sys` for each (its tests don't need a broker).
 - **check-minimal-versions**: makes sure the declared semver
   constraints actually resolve.
-- **test**: the integration suite. Fans out across `KAFKA_VERSION =
-  4.4, 4.3, 4.2, 3.9`. Each row resolves to a specific
+- **test**: the integration suite, once for each `KAFKA_VERSION` of
+  4.4, 4.3, 4.2 and 3.9. Each run resolves to a specific
   `apache/kafka:<tag>` via `resolve_kafka_image_tag` and runs
   `cargo test --features zstd`. The `zstd` feature is on so the
   compression round-trip test for zstd in `tests/future_producer.rs`
   actually links the codec (rdkafka-sys passes `--disable-zstd` to
-  librdkafka by default). Rows run sequentially (`max-parallel: 1`)
-  because they share an Actions runner and each spawns its own Docker
-  container.
+  librdkafka by default). The versions run one after the other because each
+  spawns its own Docker containers. `ci.sh` labels them with
+  `rdkafka.test-run=<run>` and removes them, with their volumes, when their test
+  binary ends; if `ci.sh` is killed hard (`kill -9`), they stay and you have to
+  remove them yourself.
 - **runtime-examples**: smoke-tests `examples/runtime_smol.rs` and
   `examples/runtime_async_std.rs` against a pinned `apache/kafka:4.4.0`
-  service container. The integration suite covers the tokio path via
-  testcontainers; this job catches breakage in the alternative runtimes
-  that `cargo build --all-targets` would miss. Not matrixed: it's a
-  runtime-correctness check, not a broker-compatibility check.
+  container on 127.0.0.1:19192. The integration suite covers the tokio path via
+  testcontainers; this step catches breakage in the alternative runtimes
+  that `cargo build --all-targets` would miss. It uses one Kafka version only:
+  it's a runtime-correctness check, not a broker-compatibility check.
 
 ## Troubleshooting
 

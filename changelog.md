@@ -16,6 +16,9 @@ See also the [rdkafka-sys changelog](rdkafka-sys/changelog.md).
   topic name, such as one longer than 512 bytes, in `Client::fetch_metadata`,
   `Consumer::fetch_metadata`, `Consumer::seek` and `Consumer::store_offset`
   ([#885]).
+* Return the broker's error for a resource from `AdminClient::describe_configs`
+  and `AdminClient::alter_configs`. It was ignored, so an unknown topic looked
+  like one without any configuration, and a refused change like a success.
 
 [#885]: https://github.com/fede1024/rust-rdkafka/pull/885
 

@@ -64,16 +64,23 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
         // overrides; otherwise transactions hang because __transaction_state
         // can't reach its default replication factor of 3.
         .with_env_var("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1")
-        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1");
+        .with_env_var("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1")
+        // Lets ci.sh find the containers of its own run. Without the variable
+        // the value is empty, and testcontainers sets no label.
+        .with_label(
+            "rdkafka.test-run",
+            std::env::var("RDKAFKA_TEST_RUN").unwrap_or_default(),
+        );
 
     let kafka_node = kafka_container
         .start()
         .await
         .context("Failed to start Kafka")?;
-    let kafka_host = kafka_node
-        .get_host()
-        .await
-        .context("Failed to get Kafka host")?;
+    // The broker advertises PLAINTEXT://127.0.0.1:<port>, so the tests bootstrap
+    // there too. "localhost" can resolve to ::1 first: where the container port
+    // is published on IPv4 only, that first connect is refused, and librdkafka
+    // reports it to the consumer as BrokerTransportFailure.
+    let kafka_host = "127.0.0.1";
     let kafka_port = kafka_node
         .get_host_port_ipv4(ContainerPort::Tcp(9092))
         .await?;
@@ -116,5 +123,10 @@ pub async fn test_kafka_context_works() {
         kafka_context.bootstrap_servers.len(),
         0,
         "Bootstrap servers empty"
+    );
+    assert!(
+        kafka_context.bootstrap_servers.starts_with("127.0.0.1:"),
+        "bootstrap servers must name 127.0.0.1, the address the broker advertises, got {}",
+        kafka_context.bootstrap_servers
     );
 }

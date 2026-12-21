@@ -779,6 +779,65 @@ async fn test_configs() {
     assert_eq!(res, &[Ok(OwnedResourceSpecifier::Broker(utils::BROKER_ID))]);
 }
 
+/// Tests that describing the configuration of a topic that doesn't exist
+/// reports the broker's error for that topic, not an empty configuration.
+#[tokio::test]
+async fn test_describe_configs_unknown_topic() {
+    init_test_logger();
+
+    let kafka_context = KafkaContext::shared()
+        .await
+        .expect("could not create kafka context");
+    let admin_client = utils::admin::create_admin_client(&kafka_context.bootstrap_servers)
+        .await
+        .expect("could not create admin client");
+
+    let topic_name = rand_test_topic("test_describe_configs_unknown_topic");
+    let results = admin_client
+        .describe_configs(
+            &[ResourceSpecifier::Topic(&topic_name)],
+            &AdminOptions::new(),
+        )
+        .await
+        .expect("describe configs failed");
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0].as_ref().err(),
+        Some(&RDKafkaErrorCode::UnknownTopicOrPartition),
+        "describe_configs hid the error for an unknown topic"
+    );
+}
+
+/// Tests that altering the configuration of a topic that doesn't exist reports
+/// the broker's error for that topic.
+#[tokio::test]
+async fn test_alter_configs_unknown_topic() {
+    init_test_logger();
+
+    let kafka_context = KafkaContext::shared()
+        .await
+        .expect("could not create kafka context");
+    let admin_client = utils::admin::create_admin_client(&kafka_context.bootstrap_servers)
+        .await
+        .expect("could not create admin client");
+
+    let topic_name = rand_test_topic("test_alter_configs_unknown_topic");
+    let config =
+        AlterConfig::new(ResourceSpecifier::Topic(&topic_name)).set("retention.ms", "604800000");
+    let results = admin_client
+        .alter_configs(&[config], &AdminOptions::new())
+        .await
+        .expect("alter configs failed");
+    assert_eq!(
+        results,
+        vec![Err((
+            OwnedResourceSpecifier::Topic(topic_name),
+            RDKafkaErrorCode::UnknownTopicOrPartition
+        ))],
+        "alter_configs hid the error for an unknown topic"
+    );
+}
+
 /// Tests whether each admin operation properly reports an error if the entire
 /// request fails. The original implementations failed to check this, resulting
 /// in confusing situations where a failed admin request would return Ok([]).
@@ -929,25 +988,34 @@ async fn test_alter_topic_configs_retention_ms_dynamic_topic() {
             .describe_configs(&[resource], &opts)
             .await
             .expect("describe configs failed");
-        let cfg = describe_results[0]
-            .as_ref()
-            .expect("describe configs returned an error");
-        let entry = cfg.get("retention.ms").expect("retention.ms entry missing");
-        let expected = ConfigEntry {
-            name: "retention.ms".into(),
-            value: Some(new_value.into()),
-            source: ConfigSource::DynamicTopic,
-            is_read_only: false,
-            is_default: false,
-            is_sensitive: false,
-        };
-        if entry == &expected {
-            break;
-        } else if tries >= 5 {
-            panic!("retention.ms did not converge: got {:?}", entry);
-        } else {
-            tries += 1;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        match &describe_results[0] {
+            Ok(cfg) => {
+                let entry = cfg.get("retention.ms").expect("retention.ms entry missing");
+                let expected = ConfigEntry {
+                    name: "retention.ms".into(),
+                    value: Some(new_value.into()),
+                    source: ConfigSource::DynamicTopic,
+                    is_read_only: false,
+                    is_default: false,
+                    is_sensitive: false,
+                };
+                if entry == &expected {
+                    break;
+                } else if tries >= 5 {
+                    panic!("retention.ms did not converge: got {:?}", entry);
+                }
+            }
+            // The broker answers from its own copy of the metadata, which can
+            // lag behind the controller that created the topic.
+            Err(err @ RDKafkaErrorCode::UnknownTopicOrPartition) => {
+                println!("describe configs, try {}: {:?}", tries, err);
+                if tries >= 5 {
+                    panic!("the broker still doesn't know the topic: {:?}", err);
+                }
+            }
+            Err(err) => panic!("describe configs returned an error: {:?}", err),
         }
+        tries += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
