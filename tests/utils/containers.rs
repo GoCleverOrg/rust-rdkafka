@@ -76,10 +76,11 @@ async fn init() -> anyhow::Result<Arc<KafkaContext>> {
         .start()
         .await
         .context("Failed to start Kafka")?;
-    let kafka_host = kafka_node
-        .get_host()
-        .await
-        .context("Failed to get Kafka host")?;
+    // The broker advertises PLAINTEXT://127.0.0.1:<port>, so the tests bootstrap
+    // there too. "localhost" can resolve to ::1 first: where the container port
+    // is published on IPv4 only, that first connect is refused, and librdkafka
+    // reports it to the consumer as BrokerTransportFailure.
+    let kafka_host = "127.0.0.1";
     let kafka_port = kafka_node
         .get_host_port_ipv4(ContainerPort::Tcp(9092))
         .await?;
