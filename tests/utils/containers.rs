@@ -129,4 +129,10 @@ pub async fn test_kafka_context_works() {
         "bootstrap servers must name 127.0.0.1, the address the broker advertises, got {}",
         kafka_context.bootstrap_servers
     );
+    if let Ok(bootstrap) = std::env::var("RDKAFKA_TEST_BOOTSTRAP") {
+        assert_eq!(
+            kafka_context.bootstrap_servers, bootstrap,
+            "with RDKAFKA_TEST_BOOTSTRAP set, the tests must use that broker"
+        );
+    }
 }
