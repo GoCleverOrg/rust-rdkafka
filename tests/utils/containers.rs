@@ -123,4 +123,9 @@ pub async fn test_kafka_context_works() {
         0,
         "Bootstrap servers empty"
     );
+    assert!(
+        kafka_context.bootstrap_servers.starts_with("127.0.0.1:"),
+        "bootstrap servers must name 127.0.0.1, the address the broker advertises, got {}",
+        kafka_context.bootstrap_servers
+    );
 }
